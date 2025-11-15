@@ -5,9 +5,13 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import sys
+import threading
+import time
 from functools import lru_cache
 from importlib import import_module
-from typing import Any, Iterator, Optional, Tuple, TYPE_CHECKING
+from itertools import cycle
+from typing import Any, Callable, Iterator, Optional, Tuple, TYPE_CHECKING
 
 if TYPE_CHECKING:  # pragma: no cover - only for static analysis
     from pdfminer.converter import TextConverter
@@ -24,6 +28,77 @@ logger = logging.getLogger(__name__)
 
 class PdfMinerUnavailable(RuntimeError):
     """Raised when pdfminer.six cannot be imported."""
+
+
+class Spinner:
+    """Render a lightweight CLI spinner while work is in progress."""
+
+    def __init__(
+        self,
+        message: str = "Processing",
+        interval: float = 0.1,
+        enabled: bool = True,
+        stream=None,
+    ) -> None:
+        self._stream = stream or sys.stderr
+        is_tty = bool(self._stream and getattr(self._stream, "isatty", lambda: False)())
+        self._enabled = bool(enabled and is_tty)
+        self._interval = interval
+        self._status = message
+        self._stop_event = threading.Event()
+        self._lock = threading.Lock()
+        self._thread: Optional[threading.Thread] = None
+
+    def __enter__(self) -> "Spinner":
+        """Start the spinner thread when entering the context manager."""
+        if self._enabled:
+            self._thread = threading.Thread(target=self._animate, daemon=True)
+            self._thread.start()
+        return self
+
+    def __exit__(self, exc_type, exc, exc_tb) -> None:
+        """Ensure the spinner stops when leaving the context manager."""
+        self.stop()
+
+    def update(self, page_number: int) -> None:
+        """Refresh the spinner status with the latest processed page."""
+        if not self._enabled:
+            return
+        with self._lock:
+            self._status = f"Processing page {page_number}"
+
+    def stop(self) -> None:
+        """Stop the spinner animation and clear the line."""
+        if not self._enabled or self._stop_event.is_set():
+            return
+        self._stop_event.set()
+        if self._thread is not None:
+            self._thread.join()
+        self._clear_line()
+
+    def _animate(self) -> None:
+        """Continuously render the spinner frames until stopped."""
+        frames = cycle("|/-\\")
+        while not self._stop_event.wait(self._interval):
+            with self._lock:
+                status = self._status
+            frame = next(frames)
+            self._write(f"{status} {frame}")
+        self._clear_line()
+
+    def _write(self, text: str) -> None:
+        """Write a carriage-returned line to the output stream."""
+        if not self._enabled:
+            return
+        self._stream.write(f"\r{text}")
+        self._stream.flush()
+
+    def _clear_line(self) -> None:
+        """Clear the spinner line from the terminal."""
+        if not self._enabled:
+            return
+        self._stream.write("\r" + " " * (len(self._status) + 2) + "\r")
+        self._stream.flush()
 
 
 @lru_cache()
@@ -66,6 +141,20 @@ def _handled_exceptions() -> Tuple[type[BaseException], ...]:
 
 class PageRangeError(ValueError):
     """Raised when the page-range CLI argument is malformed."""
+
+
+def _format_bytes(byte_count: int) -> str:
+    """Return a human-friendly string representation of a byte count."""
+    step = 1024.0
+    units = ["B", "KB", "MB", "GB", "TB", "PB"]
+    num = float(byte_count)
+    for unit in units:
+        if num < step or unit == units[-1]:
+            if unit == "B":
+                return f"{int(num)} {unit}"
+            return f"{num:.1f} {unit}"
+        num /= step
+    return f"{num:.1f} {units[-1]}"
 
 
 def parse_page_range(value: str) -> Tuple[Optional[int], Optional[int]]:
@@ -138,6 +227,7 @@ def convert_pdf_to_text(
     laparams: Optional[Any] = None,
     append: bool = False,
     encoding: str = "utf-8",
+    progress_callback: Optional[Callable[[int], None]] = None,
 ) -> int:
     """Convert PDF pages into a text file in streaming fashion."""
     components = _pdfminer_components()
@@ -166,6 +256,8 @@ def convert_pdf_to_text(
                 interpreter.process_page(page)
                 processed = page_number
                 logger.debug("processed page %d", page_number)
+                if progress_callback is not None:
+                    progress_callback(page_number)
         finally:
             device.close()
 
@@ -217,6 +309,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         "--quiet",
         action="store_true",
         help="Suppress informational logging",
+    )
+    parser.add_argument(
+        "--no-spinner",
+        action="store_true",
+        help="Disable the CLI spinner animation while processing",
     )
     parser.add_argument(
         "--log-level",
@@ -286,23 +383,41 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     laparams = _build_laparams(args)
     handled_exceptions = _handled_exceptions()
+    start_time = time.perf_counter()
 
-    try:
-        pages = convert_pdf_to_text(
-            input_path,
-            output_path,
-            start_page,
-            end_page,
-            password=args.password,
-            laparams=laparams,
-            append=args.append,
-            encoding=args.encoding,
-        )
-    except handled_exceptions:
-        logger.exception("failed to convert PDF")
-        return 1
+    spinner_enabled = not args.no_spinner and not args.quiet
+    with Spinner(enabled=spinner_enabled) as spinner:
+        try:
+            pages = convert_pdf_to_text(
+                input_path,
+                output_path,
+                start_page,
+                end_page,
+                password=args.password,
+                laparams=laparams,
+                append=args.append,
+                encoding=args.encoding,
+                progress_callback=spinner.update,
+            )
+        except handled_exceptions:
+            logger.exception("failed to convert PDF")
+            return 1
 
+    duration = time.perf_counter() - start_time
+    source_size = os.path.getsize(input_path)
+    output_size = os.path.getsize(output_path)
     logger.info("wrote %s (extracted %d page(s))", output_path, pages)
+    logger.info(
+        "Conversion summary:\n"
+        "  Source: %s (%s)\n"
+        "  Output: %s (%s)\n"
+        "  Duration: %.2f seconds",
+        input_path,
+        _format_bytes(source_size),
+        output_path,
+        _format_bytes(output_size),
+        duration,
+    )
     return 0
 
 

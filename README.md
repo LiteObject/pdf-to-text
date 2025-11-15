@@ -2,7 +2,8 @@
 
 A tiny CLI utility to stream large PDF files into plain text without loading the entire
 file into memory. It wraps `pdfminer.six` with page-based iteration, configurable
-`LAParams`, and safe logging so you can batch-process enormous PDFs.
+`LAParams`, a friendly CLI spinner, and safe logging so you can batch-process enormous PDFs.
+When conversion finishes, the CLI prints a summary showing file sizes and elapsed time.
 
 ## Installation
 
@@ -36,7 +37,7 @@ python pdf_to_text.py big-output.pdf --page-range 50-150 \
 ```
 
 Append additional content to an existing transcript if you are processing
-PDFs in chunks:
+PDFs in chunks. The CLI will show a lightweight animation while it works:
 
 ```bash
 python pdf_to_text.py another-chunk.pdf --append --output extracted.txt
@@ -51,6 +52,7 @@ python pdf_to_text.py another-chunk.pdf --append --output extracted.txt
   `--detect-vertical`: customize `pdfminer.six` layout heuristics when dealing
   with complex columns or rotated text.
 - `--quiet` / `--log-level`: mute or raise logging verbosity.
+- `--no-spinner`: disable the CLI animation (it is automatically muted when `--quiet` is used).
 
 ## Testing
 
