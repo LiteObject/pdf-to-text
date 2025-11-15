@@ -1,0 +1,29 @@
+# Byte-compiled / cache files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+.env/
+.env*/
+
+# Test / coverage artifacts
+.pytest_cache/
+.coverage*
+htmlcov/
+
+# Tooling directories
+.deepeval/
+.mypy_cache/
+
+# OS / editor cruft
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# PDF outputs
+*.txt
+
