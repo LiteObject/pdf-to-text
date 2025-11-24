@@ -24,6 +24,4 @@ Thumbs.db
 .vscode/
 .idea/
 
-# PDF outputs
-*.txt
 
